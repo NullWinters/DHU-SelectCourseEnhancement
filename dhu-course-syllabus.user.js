@@ -2,14 +2,15 @@
 // @name         东华大学本科教务管理系统选课显示增强
 // @namespace    http://tampermonkey.net/
 // @version      3.10
-// @description  1. 培养计划页面追加教学大纲/教学日历按钮，班次列表统一由课程名称进入 2. 选课手册显示最新版本(2019-2026级) 3. 已修/已选/已通过课程可查看班次列表 4. 移除首页浮动的评教指南 5. “全校”选项可汇总显示所有开课部门的课程 6. 兼容校外 webproxy 代理访问 7. 简化文化素质类课程数量提示 8. 已选课程支持在班次列表内直接换课 9. 培养计划页面可展开查看不计入总学分的其它课程 10. 培养计划页面的“已选”可点击退课 11. 培养计划页面底部追加超星学习通自选课程入口 12. 教学大纲/教学日历无内容时给出占位提示 13. 教学大纲/教学日历弹窗内可下载为 Word 文档 14. 选课页面左上角追加可展开的课程表侧边栏，课表下方列出未设置上课时间的课程 15. 志愿型选课模式下，退课按钮同时支持撤销志愿课程 16. 培养计划页面的“未读”课程若本次可选，在当前选课学期列标记“可选”
+// @description  1. 培养计划页面追加教学大纲/教学日历按钮，班次列表统一由课程名称进入 2. 选课手册显示最新版本(2019-2026级) 3. 已修/已选/已通过课程可查看班次列表 4. 移除首页浮动的评教指南 5. “全校”选项可汇总显示所有开课部门的课程 6. 兼容校外 webproxy 代理访问 7. 简化文化素质类课程数量提示 8. 已选课程支持在班次列表内直接换课 9. 培养计划页面可展开查看不计入总学分的其它课程 10. 培养计划页面的“已选”可点击退课 11. 培养计划页面底部追加超星学习通自选课程入口 12. 教学大纲/教学日历无内容时给出占位提示 13. 教学大纲/教学日历弹窗内可下载为 Word 文档 14. 选课页面左上角追加可展开的课程表侧边栏，课表下方列出未设置上课时间的课程 15. 志愿型选课模式下，退课按钮同时支持撤销志愿课程 16. 培养计划页面的“未读”课程若本次可选，在当前选课学期列标记“可选” 17. 公共查询页面恢复失效的打印按钮与材料预览弹窗 18. 教学大纲/教学日历弹窗内可下载原始文件
 // @author       NullWinters
 // @match        https://jwgl.dhu.edu.cn/dhu/selectcourse/toSH*
 // @match        https://jwgl.dhu.edu.cn/dhu/selectcourse/toSCC*
 // @match        https://jwgl.dhu.edu.cn/dhu/selectcourse/toSelectByOrgn*
 // @match        https://jwgl.dhu.edu.cn/dhu/selectcourse/toOEC*
 // @match        https://jwgl.dhu.edu.cn/dhu/studenthome.jsp*
-// @include      /^https:\/\/(?:webproxy|webvpn)\.dhu\.edu\.cn\/(?:https\/[^\/]+\/)?dhu\/(?:selectcourse\/(?:toSH|toSCC|toSelectByOrgn|toOEC)|studenthome\.jsp)/
+// @match        https://jwgl.dhu.edu.cn/dhu/PublicQuery/toPage*
+// @include      /^https:\/\/(?:webproxy|webvpn)\.dhu\.edu\.cn\/(?:https\/[^\/]+\/)?dhu\/(?:selectcourse\/(?:toSH|toSCC|toSelectByOrgn|toOEC)|studenthome\.jsp|PublicQuery\/toPage)/
 // @grant        GM_xmlhttpRequest
 // @connect      jw.dhu.edu.cn
 // @run-at       document-idle
@@ -85,6 +86,7 @@
                 <div class="modal-body content" style="font-size:14px;height: 400px;margin-bottom:0;"></div>
             </div>
             <div class="modal-footer">
+                <button type="button" id="materialRawDownloadBtn" class="btn green" style="display: none;">下载原始文件</button>
                 <button type="button" id="materialDownloadBtn" class="btn green" style="display: none;">下载为 Word 文档</button>
                 <button type="button" data-dismiss="modal" class="btn">取消</button>
             </div>
@@ -132,6 +134,9 @@
 
     // 弹窗底部的下载按钮，只有当前这门课确实取到材料时才显示
     const MATERIAL_DOWNLOAD_BUTTON_ID = 'materialDownloadBtn';
+    // 原始文件下载按钮：教务系统在 SFTP 上保存着转换前的 Word/PDF 原件，
+    // 经 /course/download 可直接取回，HTML 版预览里缺失的图片在原件中完好
+    const MATERIAL_RAW_DOWNLOAD_BUTTON_ID = 'materialRawDownloadBtn';
     // 当前弹窗里的材料，供下载按钮取用；没有材料时置空，按钮随之隐藏
     let currentMaterial = null;
 
@@ -183,6 +188,14 @@
             .join('_') + '.doc';
     }
 
+    // 原始文件的文件名，扩展名由实际字节决定（见 sniffMaterialExt）
+    function rawMaterialFileName(courseCode, type, ext) {
+        return [findCourseName(courseCode), MATERIAL_TYPE_NAMES[type] || '课程材料', courseCode]
+            .map(sanitizeFileName)
+            .filter(part => part !== '')
+            .join('_') + (ext || '.doc');
+    }
+
     // 材料是服务端由 Office 文档转换出的完整 HTML 文档，另存为 .doc 后 Word/WPS 会按文档打开并保留排版。
     // 但转换结果里带着三类脏数据，原样落盘会出问题：
     // 1. Word 系列声明的 charset 是 gb2312，而字节实际是 UTF-8，保存后打开就是乱码；
@@ -218,47 +231,115 @@
     // 弹窗由页面自带（#onlineView 已在 HTML 里）时 addModal() 会直接返回，不会带上下载按钮，
     // 所以这里按需把按钮补进弹窗底部，两种情况都能用；绑定也放在这里，避免按钮晚于初始化创建时漏绑
     function ensureMaterialDownloadButton() {
-        const existing = document.getElementById(MATERIAL_DOWNLOAD_BUTTON_ID);
-        if (existing) {
-            if (existing.dataset.enhanced !== 'true') {
-                existing.dataset.enhanced = 'true';
-                existing.addEventListener('click', downloadMaterialDoc);
-            }
-            return existing;
-        }
-
         const footer = document.querySelector('#onlineView .modal-footer');
         if (!footer) return null;
 
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.id = MATERIAL_DOWNLOAD_BUTTON_ID;
-        button.className = 'btn green';
-        button.textContent = '下载为 Word 文档';
-        button.style.display = 'none';
-        footer.insertBefore(button, footer.firstChild);
-        return ensureMaterialDownloadButton();
+        const buttons = [
+            { id: MATERIAL_DOWNLOAD_BUTTON_ID, label: '下载为 Word 文档', handler: downloadMaterialDoc },
+            { id: MATERIAL_RAW_DOWNLOAD_BUTTON_ID, label: '下载原始文件', handler: downloadMaterialRaw }
+        ];
+        buttons.forEach(item => {
+            let button = document.getElementById(item.id);
+            if (!button) {
+                button = document.createElement('button');
+                button.type = 'button';
+                button.id = item.id;
+                button.className = 'btn green';
+                button.textContent = item.label;
+                button.style.display = 'none';
+                // 依次插到取消按钮之前，保持两个下载按钮相邻
+                const cancel = footer.querySelector('[data-dismiss="modal"]');
+                footer.insertBefore(button, cancel || footer.firstChild);
+            }
+            if (button.dataset.enhanced !== 'true') {
+                button.dataset.enhanced = 'true';
+                button.addEventListener('click', item.handler);
+            }
+        });
+        return document.getElementById(MATERIAL_DOWNLOAD_BUTTON_ID);
     }
 
     function updateMaterialDownloadButton() {
-        const button = ensureMaterialDownloadButton();
-        if (!button) return;
-        button.style.display = currentMaterial ? '' : 'none';
+        ensureMaterialDownloadButton();
+        [MATERIAL_RAW_DOWNLOAD_BUTTON_ID, MATERIAL_DOWNLOAD_BUTTON_ID].forEach(id => {
+            const button = document.getElementById(id);
+            if (button) button.style.display = currentMaterial ? '' : 'none';
+        });
+    }
+
+    function saveBlob(blob, fileName) {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
     }
 
     function downloadMaterialDoc() {
         if (!currentMaterial) return;
 
-        const blob = new Blob([buildMaterialDocFile(currentMaterial.html, currentMaterial.title)],
-            { type: 'application/msword' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = currentMaterial.fileName;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        saveBlob(new Blob([buildMaterialDocFile(currentMaterial.html, currentMaterial.title)],
+            { type: 'application/msword' }), currentMaterial.fileName);
+    }
+
+    // 类型编号 → /course/download 的 type 参数，与页面 CommonTool.js 的映射一致（3 为教学概述）
+    function materialTypeKey(type) {
+        return { 1: 'jxdg', 2: 'jxrl' }[type] || 'jxgs';
+    }
+
+    // 按文件头识别原件类型：OLE2 头是真正的 .doc，PK 头是 zip 容器（docx），%PDF 是 pdf。
+    // 服务端文件名的后缀偶有错位（.doc 名实为 docx 字节），以字节为准才能存出 Word 直接可打开的文件
+    function sniffMaterialExt(buffer, contentType) {
+        const head = Array.from(new Uint8Array(buffer.slice(0, 8)),
+            byte => byte.toString(16).padStart(2, '0')).join('');
+        if (head.startsWith('d0cf11e0a1b11ae1')) return '.doc';
+        if (head.startsWith('25504446')) return '.pdf';
+        if (head.startsWith('504b')) return '.docx';
+        if (/wordprocessingml/i.test(contentType)) return '.docx';
+        if (/msword/i.test(contentType)) return '.doc';
+        if (/pdf/i.test(contentType)) return '.pdf';
+        return '';
+    }
+
+    // 下载原始文件。“下载为 Word 文档”保存的是服务端由原件转换出的 HTML，图片全部缺失；
+    // 这里的原件由 /course/download 直接取回，排版与图片与老师上传时一致。
+    // 弹窗能显示材料说明原件必然存在，故不必再走页面的 downloadBefore 前置查询
+    function downloadMaterialRaw() {
+        if (!currentMaterial) return;
+        downloadMaterialFor(currentMaterial.courseCode, currentMaterial.type, currentMaterial.contextPath);
+    }
+
+    function downloadMaterialFor(courseCode, type, contextPath) {
+        const button = document.getElementById(MATERIAL_RAW_DOWNLOAD_BUTTON_ID);
+        const url = contextPath + '/course/download?category=1&courseCode='
+            + encodeURIComponent(courseCode) + '&type=' + materialTypeKey(type);
+
+        const restore = () => {
+            if (button) {
+                button.disabled = false;
+                button.textContent = '下载原始文件';
+            }
+        };
+        if (button) {
+            button.disabled = true;
+            button.textContent = '正在下载原始文件…';
+        }
+
+        // 沿用页面内 fetch：校内直连同源可用，校外代理环境由代理改写为同源地址
+        pageWindow.fetch(url, { credentials: 'include' }).then(response => {
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            return response.arrayBuffer().then(buffer => {
+                const ext = sniffMaterialExt(buffer, response.headers.get('content-type') || '');
+                if (!ext) throw new Error('返回内容不是 Word/PDF 文档');
+                saveBlob(new Blob([buffer]), rawMaterialFileName(courseCode, type, ext));
+            });
+        }).catch(error => {
+            alert('下载原始文件失败：' + error.message
+                + (currentMaterial ? '\n可改用“下载为 Word 文档”。' : ''));
+        }).then(restore, restore);
     }
 
     function enhanceMaterialDownload() {
@@ -306,7 +387,11 @@
                             title: [findCourseName(options.courseCode),
                             MATERIAL_TYPE_NAMES[type] || '课程材料',
                             options.courseCode].filter(part => part).join(' '),
-                            fileName: materialFileName(options.courseCode, type)
+                            fileName: materialFileName(options.courseCode, type),
+                            // 原始文件下载按钮需要凭课程代码与类型另行请求 /course/download
+                            courseCode: options.courseCode,
+                            type: type,
+                            contextPath: options.contextPath
                         };
                     } else {
                         currentMaterial = null;
@@ -2117,7 +2202,200 @@
         }
     }
 
+    // ============ 公共查询页面（PublicQuery/toPage）============
+    // 「教室课表查看」板块的打印按钮调用 $("#content").print({...})，这是 jquery.print
+    // 插件的 API，但页面并未加载该插件，点击打印必然抛 TypeError，打印功能因此不可用。
+    // 这里在插件缺失时接管 printData：把打印区写入隐藏 iframe、复制当前文档样式后
+    // 交给浏览器打印对话框，从对话框里也能另存为 PDF
+    function printElement(element, title) {
+        const clone = element.cloneNode(true);
+        clone.querySelectorAll('.no-print').forEach(node => node.remove());
+
+        // globalStyles：复制当前文档全部样式表，打印结果与页面所见一致
+        let styles = '';
+        document.querySelectorAll('style, link[rel="stylesheet"]').forEach(node => {
+            styles += node.outerHTML + '\n';
+        });
+
+        // iframe 取 A4 横向的可打印宽度：过窄的话百分比宽度的容器会塌缩，
+        // 内容布局和宽度测量都会失真；固定元素不影响页面滚动条
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;right:0;bottom:0;width:1058px;height:1px;border:0;visibility:hidden;';
+        document.body.appendChild(frame);
+
+        // 页面自身的课表区域会被全屏幻灯框架缩放显示，宽度在源页面量不准；
+        // 打印稿是独立的未缩放文档，纸张方向按打印稿的实际宽度决定：
+        // 课表按 28cm 排版远超 A4 纵向可打印宽度，此时改用横向纸张
+        let armed = false;
+        const printFrame = () => {
+            if (armed) return;
+            armed = true;
+
+            const doc = frame.contentDocument;
+            const width = Math.max(doc.body.scrollWidth,
+                ...Array.from(doc.querySelectorAll('table'), table => table.scrollWidth));
+            const orientation = width > 760 ? 'landscape' : 'portrait';
+            const page = doc.createElement('style');
+            page.textContent = '@page { size: A4 ' + orientation + '; margin: 8mm; }';
+            doc.head.appendChild(page);
+
+            // 样式表已随 iframe 加载完毕，再稍候片刻让排版稳定后交给浏览器打印；
+            // 打印对话框存续期间 iframe 必须保留，因此延时清理
+            setTimeout(() => {
+                frame.contentWindow.focus();
+                frame.contentWindow.print();
+                setTimeout(() => frame.remove(), 60000);
+            }, 300);
+        };
+        frame.onload = printFrame;
+        // 个别环境 after doc.write 不再触发 onload，这里兜底
+        setTimeout(printFrame, 1200);
+
+        const doc = frame.contentDocument;
+        doc.open();
+        doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + title + '</title>'
+            + styles + '</head><body>' + clone.outerHTML + '</body></html>');
+        doc.close();
+    }
+
+    // 该页的 bootstrap modal 打不开：backdrop 带 .fade 插入后同步加 in，插入与改类的样式
+    // 被浏览器合并，过渡没有发生，transitionend 永不到来，modal("show") 就停在等待回调里，
+    // 实例状态与弹窗随之卡死（页面上能看到 opacity 为 0 的残留遮罩）。
+    // 因此不依赖插件，直接控制类名与内联样式显隐；遮罩用不带过渡的静态元素，
+    // 弹窗自带的 data-dismiss 按钮与点击遮罩均可关闭
+    const manualModalBackdrops = new WeakMap();
+
+    function manualShowModal(modal) {
+        if (!modal) return;
+        // 清掉此前卡死残留的遮罩（走到这里时弹窗必然都是关闭状态），再补一块静态遮罩
+        document.querySelectorAll('.modal-backdrop').forEach(node => node.remove());
+        const backdrop = document.createElement('div');
+        backdrop.className = 'modal-backdrop';
+        backdrop.style.opacity = '0.8';
+        document.body.appendChild(backdrop);
+        manualModalBackdrops.set(modal, backdrop);
+
+        modal.classList.remove('hide');
+        modal.classList.add('in');
+        modal.style.display = 'block';
+
+        if (!modal.dataset.manualDismissBound) {
+            modal.dataset.manualDismissBound = 'true';
+            modal.addEventListener('click', event => {
+                if (event.target.closest('[data-dismiss="modal"]')) manualHideModal(modal);
+            });
+        }
+    }
+
+    function manualHideModal(modal) {
+        modal.classList.remove('in');
+        modal.classList.add('hide');
+        modal.style.display = 'none';
+        const backdrop = manualModalBackdrops.get(modal);
+        if (backdrop) backdrop.remove();
+    }
+
+    function fixPublicQueryPrint() {
+        if (!pageWindow.printData || pageWindow.printData.enhanced) return;
+        // 教务处日后补上 jquery.print 插件时以页面行为为准，不做覆盖
+        if (pageWindow.jQuery && pageWindow.jQuery.fn && pageWindow.jQuery.fn.print) return;
+
+        pageWindow.printData = function () {
+            const content = document.getElementById('content');
+            if (!content || content.textContent.trim() === '') {
+                // 板块尚未查询出内容时给出提示，避免打出空白页
+                const prompt = document.getElementById('publicprompt');
+                if (prompt) {
+                    const text = prompt.querySelector('.modal-body p');
+                    if (text) text.textContent = '请先查询出内容，再点击打印';
+                    manualShowModal(prompt);
+                } else {
+                    alert('请先查询出内容，再点击打印');
+                }
+                return;
+            }
+            const heading = document.querySelector('.plan_title_name h4');
+            printElement(content, heading ? heading.textContent.trim() : document.title);
+        };
+        pageWindow.printData.enhanced = true;
+    }
+
+    // 教学大纲/教学日历的在线预览走页面自身的 viewCourseMaterialBySftp：文件能取回并
+    // 渲染进弹窗，但最后一步 modal("show") 同样卡死，弹窗从未显示，看起来就像点了没反应。
+    // 这里包一层：内容渲染后弹窗仍不可见时手动显示，让预览与页面自带的"下载"按钮可用
+    function enhancePublicQueryMaterialModal() {
+        const $ = pageWindow.jQuery;
+        if (!$ || !$.viewCourseMaterialBySftp || $.viewCourseMaterialBySftp.enhanced) return;
+
+        const original = $.viewCourseMaterialBySftp;
+        const wrapped = function (options) {
+            original.call($, options);
+            watchMaterialModal(options && options.tagId || 'onlineView');
+        };
+        wrapped.enhanced = true;
+        $.viewCourseMaterialBySftp = wrapped;
+    }
+
+    function watchMaterialModal(tagId) {
+        // docx 渲染自带进度条，加载可能超过一秒，分两次检查；
+        // 内容尚未就绪时也照常显示，加载过程在弹窗里可见
+        [1200, 3200].forEach(delay => setTimeout(() => {
+            const modal = document.getElementById(tagId);
+            if (!modal || modal.classList.contains('in') || modal.style.display === 'block') return;
+            manualShowModal(modal);
+        }, delay));
+    }
+
+    // 弹窗底部补一个“下载原始文件”按钮：页面自带的“下载”会打开新标签页落盘
+    // 服务端文件名（形如 008171_uuid.docx），这里改用课程名称命名，且不经过新标签页。
+    // 课程代码与类型取自 showCourseProp 写入的隐藏域
+    function ensurePublicQueryRawDownloadButton() {
+        const footer = document.querySelector('#onlineView .modal-footer');
+        if (!footer) return;
+
+        let button = document.getElementById(MATERIAL_RAW_DOWNLOAD_BUTTON_ID);
+        if (!button) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.id = MATERIAL_RAW_DOWNLOAD_BUTTON_ID;
+            button.className = 'btn green';
+            button.textContent = '下载原始文件';
+            footer.insertBefore(button, footer.firstChild);
+        }
+        if (button.dataset.enhanced !== 'true') {
+            button.dataset.enhanced = 'true';
+            button.addEventListener('click', () => {
+                const courseCode = ((document.getElementById('printCrCode') || {}).value || '').trim();
+                const type = Number((document.getElementById('printType') || {}).value) || 1;
+                if (!courseCode) {
+                    alert('尚未打开课程材料');
+                    return;
+                }
+                downloadMaterialFor(courseCode, type, pageWindow.contextPath || '/dhu');
+            });
+        }
+    }
+
     removeEvalGuide();
+
+    // 公共查询页面没有选课页面的表格与函数，只修复失效的打印按钮与材料预览弹窗
+    if (sitePath().startsWith('/dhu/PublicQuery/')) {
+        const tryFixPublicQuery = () => {
+            fixPublicQueryPrint();
+            enhancePublicQueryMaterialModal();
+            // 打印接管完成（或页面自带了 jquery.print 插件）、预览函数包装完成后停止轮询
+            const pluginReady = pageWindow.jQuery && pageWindow.jQuery.fn && pageWindow.jQuery.fn.print;
+            const printDone = !!pageWindow.printData && (pageWindow.printData.enhanced || pluginReady);
+            const materialDone = !pageWindow.jQuery || !pageWindow.jQuery.viewCourseMaterialBySftp
+                || pageWindow.jQuery.viewCourseMaterialBySftp.enhanced;
+            if (!printDone || !materialDone) {
+                setTimeout(tryFixPublicQuery, 300);
+            }
+        };
+        tryFixPublicQuery();
+        waitForElement('#onlineView .modal-footer', ensurePublicQueryRawDownloadButton);
+        return;
+    }
 
     // 以下增强仅用于选课页面，首页没有相应函数，既无需执行也无需轮询
     if (sitePath().startsWith('/dhu/selectcourse/')) {
